@@ -317,6 +317,49 @@ def is_vip(it, vip=frozenset()):
                 or re.search(r"-v?vip(-\d+)?$", it.get("handle", ""), re.I))
 
 
+# ---------------------------------------------------------------- 평점 (사케 도감에서)
+# 사케 도감 사이트(매일 갱신)에서 평점·리뷰 수를 회차 시작 때 한 번 받아 둔다.
+# 알림 순간에는 받아 둔 목록에서 찾기만 하므로 알림이 늦어지지 않는다. 실패하면 평점 줄만 빠진다.
+DOGAM_URL = os.environ.get("DOGAM_URL", "https://raw.githubusercontent.com/zerocustom84-alt/sake-dogam/main/index.html")
+_ratings = {}
+
+
+def load_ratings():
+    global _ratings
+    try:
+        req = urllib.request.Request(DOGAM_URL, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            html = r.read().decode("utf-8")
+        m = re.search(r'<script type="application/json" id="data">(.*?)</script>', html, re.S)
+        out = {}
+        for row in json.loads(m.group(1))["rows"]:
+            rv = row.get("r") or []
+            if len(rv) < 2 or not rv[0] or not rv[1]:
+                continue
+            val = (float(rv[0]), int(rv[1]))
+            for dom, key in (("sakemura.com", "h"), ("osakeda.com", "oh"), ("sakedoo.com", "dh")):
+                if row.get(key):
+                    out.setdefault((dom, row[key]), val)
+        if out:
+            _ratings = out
+        print(f"평점 목록 {len(out)}개 불러옴")
+    except Exception as e:
+        print(f"평점 목록을 못 불러옴 (알림은 평점 없이 그대로): {e}")
+
+
+def rating_text(domain, it, short=False):
+    try:
+        v = _ratings.get((domain, it.get("handle")))
+        if not v:
+            return ""
+        avg, n = v
+        if short:
+            return f"★{avg:.1f}({n})"
+        return f"★{avg:.1f} · 리뷰 {n}" + ("" if domain == "sakemura.com" else " (사케무라 기준)")
+    except Exception:
+        return ""
+
+
 def send_alerts(domain, name, events, currency, vip=frozenset()):
     """events: [(종류, item)] 중 신상품·재입고만 알림"""
     keywords = keyword_list()
@@ -333,14 +376,18 @@ def send_alerts(domain, name, events, currency, vip=frozenset()):
             lines = []
             for kind, it in chunk:
                 price = fmt_price(it["price"], currency)
-                lines.append(("🆕 " if kind == "신상품" else "🔁 ") + it["title"] + (f" ({price})" if price else ""))
+                rt = rating_text(domain, it, short=True)
+                lines.append(("🆕 " if kind == "신상품" else "🔁 ") + it["title"] + (f" ({price})" if price else "")
+                             + (f" {rt}" if rt else ""))
             notify(f"[{name}] 신상품 {n_new} · 재입고 {len(ev) - n_new} ({ci}/{len(chunks)})",
                    "\n".join(lines), click=f"https://{domain}/collections/all")
             time.sleep(1)
     else:
         for kind, it in ev:
             price = fmt_price(it["price"], currency)
-            notify(f"[{name}] {kind}", it["title"] + (f"\n{price}" if price else "") + "\n누르면 바로 결제 화면",
+            rt = rating_text(domain, it)
+            notify(f"[{name}] {kind}", it["title"] + (f"\n{price}" if price else "") + (f"\n{rt}" if rt else "")
+                   + "\n누르면 바로 결제 화면",
                    click=buy_url(domain, it),
                    actions=[("바로 결제", buy_url(domain, it)), ("상품 보기", product_url(domain, it))])
             time.sleep(0.5)
@@ -521,6 +568,8 @@ def main():
     once = os.environ.get("ONCE") == "1"
     status = {"run_started": now_kst().strftime("%Y-%m-%d %H:%M:%S"), "fast_checks": 0,
               "full_checks": 0, "errors": 0, "throttled": 0, "fast_times": []}
+    load_ratings()   # 사케 도감 평점 (실패해도 감시는 그대로)
+    status["ratings"] = len(_ratings)
     next_full = 0.0
     next_fast = {d: 0.0 for d in SHOPS}   # 가게마다 빠른 확인 시각 (사케도는 마츠리 시간에 더 자주)
     next_commit = start + COMMIT_EVERY
