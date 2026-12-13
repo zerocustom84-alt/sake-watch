@@ -16,6 +16,7 @@
   RUN_MINUTES (기본 330), ONCE=1 (한 번만 돌고 종료, 테스트용), NO_GIT=1 (커밋 안 함)
 """
 import csv
+import hashlib
 import math
 import re
 import json
@@ -369,12 +370,20 @@ DOGAM_SITE = "https://zerocustom84-alt.github.io/sake-dogam/"
 _dogam_fav = False   # 도감에 「알림 찜」(?fav=) 기능이 들어가 있으면 True → 알림에 「☆ 도감 찜」 버튼
 
 
+# 철호님 즐겨찾기 칸의 고정 '찜 코드'. RELAY_KEY(비밀값)에서 한 방향으로 뽑아 저장소엔 안 드러난다.
+# 알림 찜 링크마다 이 코드가 실려서, 어느 기기든 알림 찜을 한 번 누르면 철호님 칸에 붙고
+# 기기 기록을 다 지워도 알림 찜 한 번이면 목록이 그대로 돌아온다(알림이 곧 열쇠).
+DOGAM_USER = hashlib.sha256(("dogam-fav:" + os.environ.get("RELAY_KEY", "").strip()).encode()).hexdigest()[:24] \
+    if os.environ.get("RELAY_KEY", "").strip() else ""
+
+
 def dogam_fav_url(domain, it):
     """알림의 「☆ 도감 찜」: 누르면 도감이 열리며 그 술이 ★ 즐겨찾기에 담긴다 (도감에 기능이 있을 때만)"""
     p = {"sakemura.com": "s", "osakeda.com": "o", "sakedoo.com": "d"}.get(domain)
     if not (_dogam_fav and p and it.get("handle")):
         return None
-    return DOGAM_SITE + "?fav=" + urllib.parse.quote(f"{p}:{it['handle']}", safe=":")
+    u = f"u={DOGAM_USER}&" if DOGAM_USER else ""
+    return DOGAM_SITE + "?" + u + "fav=" + urllib.parse.quote(f"{p}:{it['handle']}", safe=":")
 
 
 DOGAM_URL = os.environ.get("DOGAM_URL", "https://raw.githubusercontent.com/zerocustom84-alt/sake-dogam/main/index.html")
