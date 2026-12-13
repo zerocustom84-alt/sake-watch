@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""사케 도감 즐겨찾기 동기화·알림 찜 패치 (2026-12-13)
+"""사케 도감 즐겨찾기 동기화·알림 찜 패치 v2 (2026-12-13 밤) — v1이 들어간 html도 v2로 올려 줌
 
 도감 페이지(template.html 또는 만들어진 index.html)에 다음을 넣는다.
   1) 사람마다 '찜 코드' 칸으로 나눈 즐겨찾기 동기화 (폰·컴퓨터 같은 목록, 친구는 자기 칸)
@@ -15,10 +15,11 @@
 """
 import sys
 
-MARK = "/*fav-sync-v1*/"
+MARK = "/*fav-sync-v2*/"
+V1 = "/*fav-sync-v1*/"   # 알림 프로그램(sake_watch.py)이 이 표시로 찜 버튼을 켬 → v2에도 남겨 둠
 
 CSS = """
-/*fav-sync-v1 css*/
+/*fav-sync-v2 css*/
 #favtoast { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 9998; background: var(--ink); color: var(--surface); padding: 10px 16px; border-radius: 12px; font-weight: 800; font-size: 14.5px; box-shadow: 0 6px 22px rgba(0,0,0,.25); max-width: calc(100vw - 32px); text-align: center; opacity: 0; transition: opacity .2s; pointer-events: none; }
 #favtoast.show { opacity: 1; }
 #favlink { position: fixed; inset: 0; z-index: 9997; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -39,7 +40,7 @@ SAVE_OLD = "function saveFav() { try { localStorage.setItem(FKEY, JSON.stringify
 SAVE_NEW = "function saveFav() { try { localStorage.setItem(FKEY, JSON.stringify({ i: [...favSet.i], b: [...favSet.b], s: [...favSet.s] })); } catch (e) {} favPush(); favKeyNudge(); }"
 
 MODULE = r"""
-  /*fav-sync-v1*/
+  /*fav-sync-v1*/ /*fav-sync-v2*/
   // 즐겨찾기 동기화: 사람마다 '찜 코드' 칸으로 나눠 폰·컴퓨터가 같은 즐겨찾기를 봐요(로그인 없음).
   // 보관함이 안 되면 예전처럼 이 기기에만 저장돼요. 알림의 「☆ 도감 찜」(?u=…&fav=…)도 여기서 받아요.
   // 합치기는 3자 비교(보관함·이 기기·지난번 맞춘 상태)라서, 오래 안 연 기기가 다른 기기에서 담은 것을 지우지 않아요.
@@ -81,7 +82,7 @@ MODULE = r"""
       const done = () => { lsSet(SYNCED, me); lsSet(BASE, nowJ); };
       if (favSig(now) === favSig(v)) { done(); return; }
       return fetch(FSYNC + me, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: nowJ }).then(r => { if (!r.ok) throw r.status; done(); });
-    }).catch(() => { favOnline = false; }).finally(() => { favBusy = false; if (favAgain) setTimeout(favSync, 50); favDot(); });
+    }).catch(() => { favOnline = false; }).finally(() => { favBusy = false; if (favAgain) setTimeout(favSync, 50); favKeyNudge(); });
   }
   function favToast(msg) {
     let t = document.getElementById('favtoast');
@@ -89,10 +90,10 @@ MODULE = r"""
     t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600);
   }
   // 열쇠 링크 보관: 담은 게 생겼는데 아직 링크를 어디에도 안 남겼으면 버튼에 빨간 점 + 처음 한 번 안내 창
-  function favDot() { const lb = document.getElementById('fav-link'); if (lb) lb.classList.toggle('need', !lsGet(KEYOK) && favCount() > 0); }
+  function favDot() { const lb = document.getElementById('fav-link'); if (lb) lb.classList.toggle('need', favOnline === true && !lsGet(KEYOK) && favCount() > 0); }
   function favKeyNudge() {
     favDot();
-    if (lsGet(KEYOK) || lsGet(ASKED) || favCount() === 0 || document.getElementById('favlink')) return;
+    if (favOnline !== true || lsGet(KEYOK) || lsGet(ASKED) || favCount() === 0 || document.getElementById('favlink')) return;
     lsSet(ASKED, '1'); setTimeout(() => favLinkBox(true), 900);
   }
   function favLinkBox(first) {
@@ -145,11 +146,35 @@ INIT_OLD = "    if (Math.abs(y - lastY) > 8) lastY = y;\n  }, { passive: true })
 INIT_NEW = INIT_OLD + "  favInit();\n"
 
 
+V1_BTN = ' <button class="reset" id="fav-link" type="button" title="폰·컴퓨터 즐겨찾기 연결">🔗 기기 연결</button>'
+V1_SAVE = "function saveFav() { try { localStorage.setItem(FKEY, JSON.stringify({ i: [...favSet.i], b: [...favSet.b], s: [...favSet.s] })); } catch (e) {} favDirty = true; favPush(); }"
+V1_END = "    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') favPull(); });\n  }\n"
+
+
+def strip_v1(s, path):
+    """v1(12/13 첫판)이 들어간 html에서 v1 조각을 걷어 내 원래 모양으로 되돌린다. 못 하면 None."""
+    import re
+    a = s.find("\n  /*fav-sync-v1*/\n")
+    b = s.find(V1_END, a)
+    css = re.search(r"\n/\*fav-sync-v1 css\*/.*?(?=</style>\n</head>)", s, re.S)
+    if a < 0 or b < 0 or not css or s.count(V1_BTN) != 1 or s.count(V1_SAVE) != 1 or s.count(INIT_NEW) != 1:
+        print(f"{path}: v1을 걷어 낼 기준을 못 찾음 → 고치지 않음")
+        return None
+    s = s[:a] + "\n" + s[b + len(V1_END):]
+    s = s[:css.start()] + s[css.end():]
+    return s.replace(V1_BTN, "", 1).replace(V1_SAVE, SAVE_OLD, 1).replace(INIT_NEW, INIT_OLD, 1)
+
+
 def patch(path):
     s = open(path, encoding="utf-8").read()
     if MARK in s:
-        print(f"{path}: 이미 적용돼 있음")
+        print(f"{path}: 이미 적용돼 있음(v2)")
         return True
+    if V1 in s:
+        s = strip_v1(s, path)
+        if s is None:
+            return False
+        print(f"{path}: v1 → v2로 올림")
     steps = [
         ("</style>\n</head>", CSS + "</style>\n</head>"),
         ('<span id="fav-lab">★ 즐겨찾기만</span></label>', '<span id="fav-lab">★ 즐겨찾기만</span></label>' + BTN),
@@ -164,7 +189,7 @@ def patch(path):
     for old, new in steps:
         s = s.replace(old, new, 1)
     open(path, "w", encoding="utf-8").write(s)
-    print(f"{path}: 즐겨찾기 동기화·알림 찜 적용")
+    print(f"{path}: 즐겨찾기 동기화·알림 찜 v2 적용")
     return True
 
 
