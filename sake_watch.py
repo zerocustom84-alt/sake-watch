@@ -16,6 +16,7 @@
   RUN_MINUTES (기본 330), ONCE=1 (한 번만 돌고 종료, 테스트용), NO_GIT=1 (커밋 안 함)
 """
 import csv
+import math
 import re
 import json
 import os
@@ -53,6 +54,22 @@ MAX_PAGES = 40
 MIN_RATIO = 0.7
 MAX_INDIVIDUAL = 30
 LIST_CHUNK = 15
+SOLO_SCORE = 55      # 한꺼번에 많이 풀려도 이 점수 이상은 단건(바로 결제) 알림
+SOLO_MAX = 15        # 그런 단건 알림 최대 개수
+URGENT_SCORE = 75    # 이 점수 이상은 ntfy 최고 우선순위(5) + ⭐
+
+# 정해진 입고 시각 (입고 기록 분석, 2026-12-13)
+# - 오사케다: 매주 금요일 11:59~12:00에 P사케 30~40종이 한꺼번에 풀리고 대부분 0~2분 안에 품절
+# - 사케무라: 월요일 오전(09:58~11:00 사이 무작위) 프리미엄 판매, 10~30종
+# 이 시간에만 확인 간격을 확 줄이고(재입고 코너만), 몇 분 전에 미리 알림을 보낸다.
+DROPS = [
+    {"domain": "osakeda.com", "weekday": 4, "start": (11, 58), "end": (12, 5), "sec": 3,
+     "pre": (11, 55), "msg": "5분 뒤 12:00 오사케다 금요일 입고 — 지난주 30~40종, 대부분 1~2분 안에 품절"},
+    {"domain": "sakemura.com", "weekday": 0, "start": (9, 50), "end": (11, 30), "sec": 10,
+     "pre": (9, 50), "msg": "사케무라 월요일 프리미엄 시간 (보통 10~11시 사이 무작위)"},
+]
+NO_DROP_DAYS = [(12, 29), (12, 30), (12, 31), (1, 1), (1, 2), (1, 3), (1, 4)]   # 연말연시 휴무 예상
+NEW_EVERY_IN_DROP = 15   # 집중 확인 중에도 신상품 코너는 15초마다만
 CURRENCY_SYMBOL = {"JPY": "¥", "KRW": "₩", "USD": "$"}
 
 # 가게별로 따로 쉬기: 제한(429/430)을 받으면 그 가게만 2분 → 4분 → … 최대 60분 쉬고, 성공하면 초기화
@@ -75,6 +92,9 @@ def note_throttle(domain, code, retry_after=None):
     wait = min(120 * 2 ** (n - 1), 3600)
     if retry_after:
         wait = max(wait, retry_after)
+    if drop_now(domain):
+        # 정해진 입고 시각에 2분씩 쉬면 놓치므로 짧게만 쉼 (그래도 계속 막히면 점점 늘림)
+        wait = min(wait, 15 * n)
     _backoff[domain] = time.time() + wait
     log = _throttle_log.setdefault(domain, {})
     log[str(code)] = log.get(str(code), 0) + 1
@@ -93,7 +113,32 @@ def is_peak():
     return any(a * 60 + b <= m < c * 60 + d for a, b, c, d in PEAK)
 
 
+def _in(n, a, b):
+    m = n.hour * 60 + n.minute
+    return a[0] * 60 + a[1] <= m < b[0] * 60 + b[1]
+
+
+def drop_now(domain, n=None):
+    """지금 정해진 입고 시각이면 그 설정"""
+    n = n or now_kst()
+    if (n.month, n.day) in NO_DROP_DAYS:
+        return None
+    for d in DROPS:
+        if d["domain"] == domain and n.weekday() == d["weekday"] and _in(n, d["start"], d["end"]):
+            return d
+    return None
+
+
+def drop_soon(minutes=8):
+    """곧(또는 지금) 집중 확인 시간이면 True → 오래 걸리는 전체 확인을 미룬다"""
+    n = now_kst()
+    return any(drop_now(d["domain"], n + timedelta(minutes=k)) for d in DROPS for k in (0, minutes // 2, minutes))
+
+
 def fast_interval(domain=None):
+    d = drop_now(domain) if domain else None
+    if d:
+        return d["sec"]
     cfg = SHOPS.get(domain) or {}
     w = cfg.get("window")
     if w:
@@ -239,11 +284,11 @@ def fetch_currency(domain):
 
 
 # ---------------------------------------------------------------- 알림
-def notify(title, message, click=None, actions=None):
+def notify(title, message, click=None, actions=None, priority=4):
     sent = False
     topic = os.environ.get("NTFY_TOPIC", "").strip()
     if topic:
-        body = {"topic": topic, "title": title, "message": message, "tags": ["sake"], "priority": 4}
+        body = {"topic": topic, "title": title, "message": message, "tags": ["sake"], "priority": priority}
         if click:
             body["click"] = click
         if actions:
@@ -332,7 +377,22 @@ def load_ratings():
             html = r.read().decode("utf-8")
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', html, re.S)
         out = {}
-        for row in json.loads(m.group(1))["rows"]:
+        rows = json.loads(m.group(1))["rows"]
+        try:
+            global _brand_list, _scores
+            _brand_list = sorted({r.get("b") for r in rows if r.get("b")}, key=len, reverse=True)
+            sc = {}
+            if _profile:
+                for row in rows:
+                    v = taste_score(row)
+                    for dom, key in (("sakemura.com", "h"), ("osakeda.com", "oh"), ("sakedoo.com", "dh")):
+                        if row.get(key):
+                            sc.setdefault((dom, row[key]), v)
+            _scores = sc
+            print(f"취향 점수 {len(sc)}개 계산")
+        except Exception as e:
+            print(f"취향 점수 계산 실패 (알림은 그대로): {e}")
+        for row in rows:
             rv = row.get("r") or []
             if len(rv) < 2 or not rv[0] or not rv[1]:
                 continue
@@ -345,6 +405,98 @@ def load_ratings():
         print(f"평점 목록 {len(out)}개 불러옴")
     except Exception as e:
         print(f"평점 목록을 못 불러옴 (알림은 평점 없이 그대로): {e}")
+
+
+# ---------------------------------------------------------------- 취향 점수 (taste/taste_profile.json)
+# 도감 술마다 0~100 점수를 회차 시작 때 미리 계산해 둔다. 알림 순간엔 찾기만 → 지연 없음.
+# 도감에 아직 없는 새 술은 상품명 앞 브랜드로만 점수를 낸다. 무엇이 실패해도 점수 줄만 빠진다.
+PROFILE_FILE = os.environ.get("PROFILE_FILE", "taste/taste_profile.json")
+_profile = {}
+_scores = {}        # (domain, handle) -> (점수, 이유)
+_brand_list = []    # 긴 이름부터 (상품명 앞 브랜드 찾기용)
+
+
+def load_profile():
+    global _profile
+    try:
+        with open(PROFILE_FILE, encoding="utf-8") as f:
+            _profile = json.load(f)
+    except Exception as e:
+        print(f"취향 프로필 없음 (점수 없이 그대로): {e}")
+        _profile = {}
+
+
+def taste_score(row, brand=None):
+    """(점수 0~100, 이유) — 브랜드·인기·리뷰 수·맛 막대·스타일"""
+    p = _profile
+    if not p:
+        return None
+    w = p.get("weights", {})
+    b = brand or row.get("b") or ""
+    bw = p.get("brand_w", {}).get(b, 0.0)
+    hw = p.get("hot_w", {}).get(b, 0.0)
+    rv = row.get("r") or []
+    n_rv = int(rv[1]) if len(rv) > 1 and rv[1] else 0
+    rw = min(1.0, math.log1p(n_rv) / math.log1p(30))
+    m = row.get("m") or []
+    if len(m) == 3 and all(m):
+        mm, sd = p.get("m_mean", [3, 3, 3]), p.get("m_sd", [1, 1, 1])
+        z = sum(((m[k] - mm[k]) / sd[k]) ** 2 for k in range(3)) / 3
+        tw = math.exp(-z / 2)
+    else:
+        tw = 0.5   # 맛 정보 없음 → 중간
+    tags = p.get("tag_w", {})
+    st = row.get("st") or []
+    sw = max(0.0, min(1.0, sum(tags.get(s, 0) for s in st) / 2)) if st else 0.0
+    score = (w.get("brand", 35) * bw + w.get("hot", 15) * hw + w.get("reviews", 10) * rw
+             + w.get("taste", 25) * tw + w.get("style", 15) * sw)
+    why = []
+    nb = p.get("brand_buys", {}).get(b, 0)
+    if b in p.get("p_brands", []):
+        why.append(f"P사케 {b}")
+    elif nb:
+        why.append(f"{b} {nb}병 산 브랜드")
+    if hw >= 0.6:
+        why.append("금방 품절")
+    if tw >= 0.75 and len(m) == 3 and all(m):
+        why.append("맛 취향")
+    return int(round(score)), " · ".join(why[:2])
+
+
+def brand_from_title(title):
+    t = title or ""
+    while t.startswith("["):
+        t2 = re.sub(r"^\[[^\]]*\]\s*", "", t)
+        if t2 == t:
+            break
+        t = t2
+    for b in _brand_list:
+        if t.startswith(b):
+            return b
+    return ""
+
+
+def score_of(domain, it):
+    """알림용 (점수, 이유). 없으면 (None, '')"""
+    try:
+        v = _scores.get((domain, it.get("handle")))
+        if v:
+            return v
+        if not _profile:
+            return None, ""
+        b = brand_from_title(it.get("title"))
+        if not b:
+            return None, ""
+        return taste_score({"b": b}, b)   # 도감에 아직 없는 술: 브랜드로만
+    except Exception:
+        return None, ""
+
+
+def taste_text(domain, it):
+    sc, why = score_of(domain, it)
+    if sc is None:
+        return ""
+    return f"취향 {sc}" + (f" · {why}" if why else "")
 
 
 def rating_text(domain, it, short=False):
@@ -369,28 +521,43 @@ def send_alerts(domain, name, events, currency, vip=frozenset()):
           and not (skip_vip and is_vip(it, vip))]
     if not ev:
         return
+    # 취향 점수 높은 술부터 (금요일 12시처럼 40개가 한꺼번에 풀릴 때 좋은 술이 먼저 울리게)
+    def _sc(x):
+        s = score_of(domain, x[1])[0]
+        return -(s if s is not None else -1)
+    ev.sort(key=_sc)
+    # 개수가 많아도 점수 높은 술은 '바로 결제' 단건 알림으로, 나머지만 묶음 알림으로
     if len(ev) > MAX_INDIVIDUAL:
-        n_new = sum(1 for k, _ in ev if k == "신상품")
-        chunks = [ev[i:i + LIST_CHUNK] for i in range(0, len(ev), LIST_CHUNK)]
+        solo = [x for x in ev if (score_of(domain, x[1])[0] or 0) >= SOLO_SCORE][:SOLO_MAX]
+        rest = [x for x in ev if x not in solo]
+    else:
+        solo, rest = ev, []
+    for kind, it in solo:
+        price = fmt_price(it["price"], currency)
+        rt = rating_text(domain, it)
+        tt = taste_text(domain, it)
+        sc = score_of(domain, it)[0] or 0
+        notify(f"[{name}] {kind}" + (" ⭐" if sc >= URGENT_SCORE else ""),
+               it["title"] + (f"\n{price}" if price else "") + (f"\n{tt}" if tt else "") + (f"\n{rt}" if rt else "")
+               + "\n누르면 바로 결제 화면",
+               click=buy_url(domain, it),
+               actions=[("바로 결제", buy_url(domain, it)), ("상품 보기", product_url(domain, it))],
+               priority=5 if sc >= URGENT_SCORE else 4)
+        time.sleep(0.3)
+    if rest:
+        n_new = sum(1 for k, _ in rest if k == "신상품")
+        chunks = [rest[i:i + LIST_CHUNK] for i in range(0, len(rest), LIST_CHUNK)]
         for ci, chunk in enumerate(chunks, 1):
             lines = []
             for kind, it in chunk:
                 price = fmt_price(it["price"], currency)
                 rt = rating_text(domain, it, short=True)
+                sc = score_of(domain, it)[0]
                 lines.append(("🆕 " if kind == "신상품" else "🔁 ") + it["title"] + (f" ({price})" if price else "")
-                             + (f" {rt}" if rt else ""))
-            notify(f"[{name}] 신상품 {n_new} · 재입고 {len(ev) - n_new} ({ci}/{len(chunks)})",
-                   "\n".join(lines), click=f"https://{domain}/collections/all")
+                             + (f" {rt}" if rt else "") + (f" 취향{sc}" if sc is not None else ""))
+            notify(f"[{name}] " + ("그 밖의 " if solo else "") + f"신상품 {n_new} · 재입고 {len(rest) - n_new} ({ci}/{len(chunks)})",
+                   "\n".join(lines), click=f"https://{domain}/collections/{urllib.parse.quote(SHOPS[domain]['restock'])}")
             time.sleep(1)
-    else:
-        for kind, it in ev:
-            price = fmt_price(it["price"], currency)
-            rt = rating_text(domain, it)
-            notify(f"[{name}] {kind}", it["title"] + (f"\n{price}" if price else "") + (f"\n{rt}" if rt else "")
-                   + "\n누르면 바로 결제 화면",
-                   click=buy_url(domain, it),
-                   actions=[("바로 결제", buy_url(domain, it)), ("상품 보기", product_url(domain, it))])
-            time.sleep(0.5)
 
 
 _between_pages = None   # 전체 확인 페이지 사이에 끼워 넣을 빠른 확인 (main 에서 설정)
@@ -444,9 +611,11 @@ def fast_check(domain, shop):
     items = shop["items"]
     restock = fetch_collection(domain, cfg["restock"])
     newest = {}
-    if cfg.get("new"):
-        time.sleep(1)
+    burst = drop_now(domain)
+    if cfg.get("new") and (not burst or time.time() - shop.get("_last_new", 0) >= NEW_EVERY_IN_DROP):
+        time.sleep(0.3 if burst else 1)
         newest = fetch_collection(domain, cfg["new"], NEW_LIMIT)
+        shop["_last_new"] = time.time()
     kind = cfg.get("kind", "재입고")   # 코너에 새로 올라온 상품의 이름 (사케도는 "마츠리")
     prev_members = shop.get("restock_members")
     events = []
@@ -568,8 +737,10 @@ def main():
     once = os.environ.get("ONCE") == "1"
     status = {"run_started": now_kst().strftime("%Y-%m-%d %H:%M:%S"), "fast_checks": 0,
               "full_checks": 0, "errors": 0, "throttled": 0, "fast_times": []}
-    load_ratings()   # 사케 도감 평점 (실패해도 감시는 그대로)
+    load_profile()   # 취향 프로필 (없어도 감시는 그대로)
+    load_ratings()   # 사케 도감 평점 + 취향 점수 (실패해도 감시는 그대로)
     status["ratings"] = len(_ratings)
+    status["taste_scores"] = len(_scores)
     next_full = 0.0
     next_fast = {d: 0.0 for d in SHOPS}   # 가게마다 빠른 확인 시각 (사케도는 마츠리 시간에 더 자주)
     next_commit = start + COMMIT_EVERY
@@ -603,8 +774,8 @@ def main():
 
     def between_pages(current):
         """전체 확인(몇 분 걸림) 도중에도 마츠리 시간의 사케도는 제때 확인"""
-        due = [d for d in SHOPS if d != current and SHOPS[d].get("window")
-               and time.time() >= next_fast[d] and fast_interval(d) == SHOPS[d]["window_sec"]]
+        due = [d for d in SHOPS if d != current and time.time() >= next_fast[d]
+               and ((SHOPS[d].get("window") and fast_interval(d) == SHOPS[d]["window_sec"]) or drop_now(d))]
         if due:
             run_fast(due)
 
@@ -649,7 +820,27 @@ def main():
             run_fast(due)
             did = True
 
-        # 2) 전체 확인
+        # 1-1) 정해진 입고 시각 몇 분 전 미리 알림 (하루 한 번)
+        try:
+            n = now_kst()
+            sent = state.setdefault("prealerts", {})
+            for dcfg in DROPS:
+                key = f"{dcfg['domain']}-{dcfg['weekday']}"
+                start = n.replace(hour=dcfg["pre"][0], minute=dcfg["pre"][1], second=0, microsecond=0)
+                if (n.weekday() == dcfg["weekday"] and (n.month, n.day) not in NO_DROP_DAYS
+                        and start <= n < start + timedelta(minutes=10)
+                        and sent.get(key) != n.strftime("%Y-%m-%d")):
+                    sent[key] = n.strftime("%Y-%m-%d")
+                    dom = dcfg["domain"]
+                    notify(f"[{SHOPS[dom]['name']}] 곧 입고 ⏰", dcfg["msg"] + "\n지금 결제 화면 로그인 확인",
+                           click=f"https://{dom}/collections/{urllib.parse.quote(SHOPS[dom]['restock'])}",
+                           priority=5)
+        except Exception as e:
+            print("미리 알림 실패:", e)
+
+        # 2) 전체 확인 (집중 확인 시간이 곧이면 미룸 — 몇 분 걸려서)
+        if time.time() >= next_full and drop_soon():
+            next_full = time.time() + 300
         if time.time() >= next_full:
             for domain, cfg in SHOPS.items():
                 shop = state["shops"].get(domain)
