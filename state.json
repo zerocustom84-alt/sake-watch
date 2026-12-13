@@ -1,6 +1,8 @@
 {
+"prealerts": {},
 "shops": {
 "osakeda.com": {
+"_last_new": 1797143366.9350731,
 "currency": "JPY",
 "items": {
 "10318531461283": {
@@ -50738,6 +50740,7 @@
 ]
 },
 "sakemura.com": {
+"_last_new": 1797143370.6617057,
 "currency": "JPY",
 "items": {
 "15883193385143": {
