@@ -292,8 +292,8 @@ def notify(title, message, click=None, actions=None, priority=4):
         if click:
             body["click"] = click
         if actions:
-            body["actions"] = [{"action": "view", "label": label, "url": url, "clear": True}
-                               for label, url in actions]
+            body["actions"] = [{"action": "view", "label": a[0], "url": a[1], "clear": a[2] if len(a) > 2 else True}
+                               for a in actions]
         req = urllib.request.Request("https://ntfy.sh/", data=json.dumps(body).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=20).read()
@@ -365,6 +365,18 @@ def is_vip(it, vip=frozenset()):
 # ---------------------------------------------------------------- 평점 (사케 도감에서)
 # 사케 도감 사이트(매일 갱신)에서 평점·리뷰 수를 회차 시작 때 한 번 받아 둔다.
 # 알림 순간에는 받아 둔 목록에서 찾기만 하므로 알림이 늦어지지 않는다. 실패하면 평점 줄만 빠진다.
+DOGAM_SITE = "https://zerocustom84-alt.github.io/sake-dogam/"
+_dogam_fav = False   # 도감에 「알림 찜」(?fav=) 기능이 들어가 있으면 True → 알림에 「☆ 도감 찜」 버튼
+
+
+def dogam_fav_url(domain, it):
+    """알림의 「☆ 도감 찜」: 누르면 도감이 열리며 그 술이 ★ 즐겨찾기에 담긴다 (도감에 기능이 있을 때만)"""
+    p = {"sakemura.com": "s", "osakeda.com": "o", "sakedoo.com": "d"}.get(domain)
+    if not (_dogam_fav and p and it.get("handle")):
+        return None
+    return DOGAM_SITE + "?fav=" + urllib.parse.quote(f"{p}:{it['handle']}", safe=":")
+
+
 DOGAM_URL = os.environ.get("DOGAM_URL", "https://raw.githubusercontent.com/zerocustom84-alt/sake-dogam/main/index.html")
 _ratings = {}
 
@@ -375,6 +387,8 @@ def load_ratings():
         req = urllib.request.Request(DOGAM_URL, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=60) as r:
             html = r.read().decode("utf-8")
+        global _dogam_fav
+        _dogam_fav = "/*fav-sync-v1*/" in html
         m = re.search(r'<script type="application/json" id="data">(.*?)</script>', html, re.S)
         out = {}
         rows = json.loads(m.group(1))["rows"]
@@ -541,7 +555,8 @@ def send_alerts(domain, name, events, currency, vip=frozenset()):
                it["title"] + (f"\n{price}" if price else "") + (f"\n{tt}" if tt else "") + (f"\n{rt}" if rt else "")
                + "\n누르면 바로 결제 화면",
                click=buy_url(domain, it),
-               actions=[("바로 결제", buy_url(domain, it)), ("상품 보기", product_url(domain, it))],
+               actions=[("바로 결제", buy_url(domain, it)), ("상품 보기", product_url(domain, it))]
+               + ([("☆ 도감 찜", dogam_fav_url(domain, it), False)] if dogam_fav_url(domain, it) else []),
                priority=5 if sc >= URGENT_SCORE else 4)
         time.sleep(0.3)
     if rest:
@@ -740,6 +755,7 @@ def main():
     load_profile()   # 취향 프로필 (없어도 감시는 그대로)
     load_ratings()   # 사케 도감 평점 + 취향 점수 (실패해도 감시는 그대로)
     status["ratings"] = len(_ratings)
+    status["dogam_fav"] = _dogam_fav
     status["taste_scores"] = len(_scores)
     next_full = 0.0
     next_fast = {d: 0.0 for d in SHOPS}   # 가게마다 빠른 확인 시각 (사케도는 마츠리 시간에 더 자주)
