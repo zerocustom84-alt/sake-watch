@@ -4,7 +4,7 @@
 },
 "shops": {
 "osakeda.com": {
-"_last_new": 1797240627.9825888,
+"_last_new": 1797242463.4467504,
 "currency": "JPY",
 "items": {
 "10318531461283": {
@@ -21432,7 +21432,7 @@
 "variant": 45471201034403
 },
 "8660547043491": {
-"available": true,
+"available": false,
 "handle": "아베-the-sazanami-2024-오리가라미-나마겐슈-720ml",
 "id": "8660547043491",
 "price": 5780.0,
@@ -50731,7 +50731,7 @@
 ]
 },
 "sakemura.com": {
-"_last_new": 1797240631.3474803,
+"_last_new": 1797242407.1566572,
 "currency": "JPY",
 "items": {
 "15883193385143": {
