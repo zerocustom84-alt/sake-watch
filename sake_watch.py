@@ -65,9 +65,9 @@ URGENT_SCORE = 75    # 이 점수 이상은 ntfy 최고 우선순위(5) + ⭐
 # 이 시간에만 확인 간격을 확 줄이고(재입고 코너만), 몇 분 전에 미리 알림을 보낸다.
 DROPS = [
     {"domain": "osakeda.com", "weekday": 4, "start": (11, 58), "end": (12, 5), "sec": 3,
-     "pre": (11, 55), "msg": "5분 뒤 12:00 오사케다 금요일 입고 — 지난주 30~40종, 대부분 1~2분 안에 품절"},
+     "pre": (11, 55), "msg": "5분 뒤 12:00 오사케다 금요일 입고 — 지난주 30~40종, 대부분 1~2분 안에 품절\n장바구니 비워 두기(한 주문 1병) · 통관 인증 메일 바로 볼 수 있게"},
     {"domain": "sakemura.com", "weekday": 0, "start": (9, 50), "end": (11, 30), "sec": 10,
-     "pre": (9, 50), "msg": "사케무라 월요일 프리미엄 시간 (보통 10~11시 사이 무작위)"},
+     "pre": (9, 50), "msg": "사케무라 월요일 프리미엄 시간 (보통 10~11시 사이 무작위)\n결제 후 주문 완료 화면에서 「인증번호 받기」"},
 ]
 NO_DROP_DAYS = [(12, 29), (12, 30), (12, 31), (1, 1), (1, 2), (1, 3), (1, 4)]   # 연말연시 휴무 예상
 NEW_EVERY_IN_DROP = 15   # 집중 확인 중에도 신상품 코너는 15초마다만
@@ -238,10 +238,18 @@ def parse_product(p):
     }
 
 
+# 결제 직전 화면. 오사케다는 2026-12-15부터 결제 전에 관세청 일회용 인증번호(통관 확인)를 거쳐야 함 →
+# 바로 결제창(/checkout)으로 가면 통관 인증을 건너뛰게 되므로 가게의 통관 인증 화면(/cart?view=customs)으로 보냄.
+# 사케무라는 결제 뒤 주문 완료 화면에서 인증 → 결제창 직행 그대로.
+BUY_RETURN = {"osakeda.com": "%2Fcart%3Fview%3Dcustoms"}
+BUY_HINT = {"osakeda.com": "누르면 통관 인증 화면 → 인증번호 받고 결제",
+            "sakemura.com": "누르면 바로 결제 화면 · 결제 후 「인증번호 받기」 꼭"}
+
+
 def buy_url(domain, it):
-    """장바구니에 담고 바로 결제 화면으로 (장바구니의 다른 상품은 그대로 둠)"""
+    """장바구니에 담고 결제 직전 화면으로 (장바구니의 다른 상품은 그대로 둠)"""
     if it.get("variant"):
-        return f"https://{domain}/cart/add?id={it['variant']}&quantity=1&return_to=/checkout"
+        return f"https://{domain}/cart/add?id={it['variant']}&quantity=1&return_to={BUY_RETURN.get(domain, '/checkout')}"
     return product_url(domain, it)
 
 
@@ -562,7 +570,7 @@ def send_alerts(domain, name, events, currency, vip=frozenset()):
         sc = score_of(domain, it)[0] or 0
         notify(f"[{name}] {kind}" + (" ⭐" if sc >= URGENT_SCORE else ""),
                it["title"] + (f"\n{price}" if price else "") + (f"\n{tt}" if tt else "") + (f"\n{rt}" if rt else "")
-               + "\n누르면 바로 결제 화면",
+               + "\n" + BUY_HINT.get(domain, "누르면 바로 결제 화면"),
                click=buy_url(domain, it),
                actions=[("바로 결제", buy_url(domain, it)), ("상품 보기", product_url(domain, it))]
                + ([("☆ 도감 찜", dogam_fav_url(domain, it), False)] if dogam_fav_url(domain, it) else []),
