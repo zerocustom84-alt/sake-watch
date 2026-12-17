@@ -242,8 +242,7 @@ def parse_product(p):
 # 바로 결제창(/checkout)으로 가면 통관 인증을 건너뛰게 되므로 가게의 통관 인증 화면(/cart?view=customs)으로 보냄.
 # 사케무라는 결제 뒤 주문 완료 화면에서 인증 → 결제창 직행 그대로.
 BUY_RETURN = {"osakeda.com": "%2Fcart%3Fview%3Dcustoms"}
-BUY_HINT = {"osakeda.com": "누르면 통관 인증 화면 → 네이버 메일 6자리 넣고 결제",
-            "sakemura.com": "누르면 바로 결제 화면 · 결제 후 「인증번호 받기」 꼭"}
+BUY_HINT = {"osakeda.com": "통관 인증 후 결제", "sakemura.com": "결제 후 인증 꼭"}
 
 
 def buy_url(domain, it):
@@ -570,7 +569,7 @@ def send_alerts(domain, name, events, currency, vip=frozenset()):
         sc = score_of(domain, it)[0] or 0
         notify(f"[{name}] {kind}" + (" ⭐" if sc >= URGENT_SCORE else ""),
                it["title"] + (f"\n{price}" if price else "") + (f"\n{tt}" if tt else "") + (f"\n{rt}" if rt else "")
-               + "\n" + BUY_HINT.get(domain, "누르면 바로 결제 화면"),
+               + ("\n" + BUY_HINT[domain] if domain in BUY_HINT else ""),
                click=buy_url(domain, it),
                actions=[("바로 결제", buy_url(domain, it)), ("상품 보기", product_url(domain, it))]
                + ([("☆ 도감 찜", dogam_fav_url(domain, it), False)] if dogam_fav_url(domain, it) else []),
